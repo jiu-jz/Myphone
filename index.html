@@ -210,8 +210,12 @@ var DEF={
   chars:[],sessions:[],lore:[],notes:[],schedules:[],bell:[],periodMarks:[],diary:[],pomo:{done:[]},ballPos:{x:0,y:0}
 };
 var S=load();
+var APP_VER="v2026-12-14-B";
+if(S.settings)S.settings.version=APP_VER;
 function load(){try{var r=JSON.parse(localStorage.getItem("mp_v1"));if(r&&r.settings)return Object.assign(JSON.parse(JSON.stringify(DEF)),r)}catch(e){}return JSON.parse(JSON.stringify(DEF))}
-var saveT;function save(){clearTimeout(saveT);saveT=setTimeout(function(){try{localStorage.setItem("mp_v1",JSON.stringify(S))}catch(e){toast("存储空间不足，请清理部分图片")} },120)}
+var saveT,WIPED=false;
+function save(){if(WIPED)return;clearTimeout(saveT);saveT=setTimeout(function(){if(WIPED)return;try{localStorage.setItem("mp_v1",JSON.stringify(S))}catch(e){toast("存储空间不足，请清理部分图片")} },120)}
+function flushSave(){if(WIPED)return;clearTimeout(saveT);try{localStorage.setItem("mp_v1",JSON.stringify(S))}catch(e){}}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]})}
 function $(s,r){return (r||document).querySelector(s)}
@@ -220,7 +224,7 @@ function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAl
 /* ============ 图片库 (IndexedDB) ============ */
 var IMGS={},db=null,DBOK=(function(){try{return !!window.indexedDB}catch(e){return false}})();
 function lsKeys(){var a=[],i,k;try{for(i=0;i<localStorage.length;i++){k=localStorage.key(i);if(k&&k.indexOf('mpimg_')===0)a.push(k)}}catch(e){}return a}
-function lsPut(id,data){try{localStorage.setItem('mpimg_'+id,data);return Promise.resolve(id)}catch(e){delete IMGS[id];toast('本地存储空间已满，请先删掉一些图片');return Promise.reject(e)}}
+function lsPut(id,data){if(WIPED)return Promise.resolve(id);try{localStorage.setItem('mpimg_'+id,data);return Promise.resolve(id)}catch(e){delete IMGS[id];toast('本地存储空间已满，请先删掉一些图片');return Promise.reject(e)}}
 function idb(){return new Promise(function(res,rej){if(db)return res(db);var q=indexedDB.open("mp_img",1);q.onupgradeneeded=function(){q.result.createObjectStore("imgs")};q.onsuccess=function(){db=q.result;res(db)};q.onerror=function(){rej(q.error)}})}
 function imgPut(id,data){IMGS[id]=data;toBlobUrl(id,data);if(!DBOK)return lsPut(id,data);return idb().then(function(d){return new Promise(function(res){var t=d.transaction("imgs","readwrite");t.objectStore("imgs").put(data,id);t.oncomplete=function(){res(id)};t.onerror=function(){res(id)}})}).catch(function(){DBOK=false;return lsPut(id,data)})}
 function imgDel(id){try{if(BLOBS[id]){URL.revokeObjectURL(BLOBS[id]);delete BLOBS[id]}}catch(e){}delete IMGS[id];if(!DBOK){try{localStorage.removeItem("mpimg_"+id)}catch(e){}return}idb().then(function(d){try{var t=d.transaction("imgs","readwrite");t.objectStore("imgs").delete(id)}catch(e){}}).catch(function(){})}
@@ -1301,6 +1305,7 @@ VIEWS.settings=function(){
    +'<div class="row" onclick="exportAll()"><div class="lab"><b>导出全部数据</b><small>换设备就靠它</small></div><span class="chev">'+svg("chev")+'</span></div>'
    +'<div class="row" onclick="importJson(0)"><div class="lab"><b>从备份文件导入</b></div><span class="chev">'+svg("chev")+'</span></div>'
    +'<div class="row" onclick="wipeAll()"><div class="lab"><b style="color:var(--acc)">清空全部数据</b></div></div>'
+   +'<div class="row"><div class="lab"><b>版本</b><small>'+esc(APP_VER)+' · 数据与图片都只存在你这台设备</small></div><span class="chev"></span></div>'
    +'</div>'
   +'<div class="sec">装到手机桌面</div><div style="line-height:1.8;font-size:13.5px;color:var(--sub);padding:4px 4px 24px">iPhone：用 Safari 打开这个页面 → 底部分享按钮 → 「添加到主屏幕」。之后它就是独立图标、全屏运行，没有浏览器地址栏。<br>安卓：Chrome 菜单 → 「添加到主屏幕 / 安装应用」。<br><br>三件事说在前面：它不能在后台主动找你说话，只能在你回到页面的那一刻开口；iPhone 上状态栏的电量和信号是装饰；能聊到什么尺度由 DeepSeek 自己的审核决定，界面控制不了。页面用 file:// 直接双击打开时，图片和存储可能被浏览器限制，建议放到静态托管上用。</div>'
   +'</div>';
@@ -1355,17 +1360,29 @@ function boot(){
     document.documentElement.style.setProperty("--bubbleAlpha",b.alpha!=null?b.alpha:1);
     if(!S.chars.length)setTimeout(function(){toast("先去「设置」填 Key，再在聊天里建第一个角色")},900);
   });
-  window.addEventListener("beforeunload",function(){save()});
+  window.addEventListener("beforeunload",function(){flushSave()});
+  document.addEventListener("visibilitychange",function(){try{if(document.hidden)flushSave()}catch(e){}});
 }
 function wipeAll(){
   confirmDo("清空全部数据？角色、对话、日记、世界书、记事、课表、日历、壁纸和图标、全部设置都会被删除，无法恢复",function(){
-    try{Object.keys(BLOBS).forEach(function(k){try{if(String(BLOBS[k]).indexOf("blob:")===0)URL.revokeObjectURL(BLOBS[k])}catch(e){}})}catch(e){}
+    WIPED=true;
+    clearTimeout(saveT);
+    try{P.run=false;P.charId="";P.rest=0;P.leftAt=0;P.hiddenAt=0;ballHide()}catch(e){}
+    try{Object.keys(BLOBS).forEach(function(k){try{if(String(BLOBS[k]).indexOf("blob:")===0)URL.revokeObjectURL(BLOBS[k])}catch(e2){}})}catch(e){}
     BLOBS={};IMGS={};
-    try{indexedDB.deleteDatabase("mp_img")}catch(e){}
+    try{if(window.indexedDB&&indexedDB.deleteDatabase)indexedDB.deleteDatabase("mp_img")}catch(e){}
+    try{
+      var kill=[],i;
+      for(i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&k.indexOf("mp_")===0)kill.push(k)}
+      kill.forEach(function(kk){try{localStorage.removeItem(kk)}catch(e2){}});
+    }catch(e){}
     try{localStorage.clear()}catch(e){}
-    try{S=JSON.parse(JSON.stringify(DEF))}catch(e){}
-    try{P.run=false;P.charId="";P.rest=0;ballHide()}catch(e){}
-    location.reload();
+    try{S=JSON.parse(JSON.stringify(DEF));S.settings.version=APP_VER}catch(e){}
+    try{document.getElementById("dlgBox")&&document.getElementById("dlgBox").remove()}catch(e){}
+    try{closeSheet();closePanel();closeCC2()}catch(e){}
+    try{lockNow()}catch(e){}
+    toast("已清空，正在重新载入…");
+    setTimeout(function(){try{location.replace(location.href.split("#")[0])}catch(e){location.reload()}},250);
   });
 }
 boot();
