@@ -619,7 +619,11 @@ VIEWS.chatlist.after=function(el){
     });
     sheet._m={open:function(){go("chat",s.id)},pin:function(){s.pinned=!s.pinned;save();renderView(false)},
       re:function(){panelEdit("会话名称",s.title||"",function(v){s.title=v;save();renderView(false)})},
-      del:function(){confirmDo("删除「"+(s.title||"未命名")+"」？",function(){S.sessions=S.sessions.filter(function(x){return x.id!==s.id});save();renderView(false)})}};
+      del:function(){
+        var c=charById(s.charId),cname=(c&&c.name)||"该角色";
+        var rest=c?S.sessions.filter(function(x){return x.charId===c.id&&x.id!==s.id}).length:0;
+        confirmDo(rest===0?("这是「"+cname+"」唯一的对话，删掉后这个角色也会一起删除，确定吗？"):("删除「"+(s.title||"未命名")+"」？该角色的其它对话会保留"),
+          function(){dropSess(s.id)})}};
   });
   el.onclick=function(e){if(lpIgn())return;var r=e.target.closest("[data-s]");if(r)go("chat",r.dataset.s)};
 };
@@ -639,6 +643,24 @@ function createSess(cid,keepView){
   if(!keepView)go("chat",s.id);
   return s;
 }
+function dropSess(sid){
+  var s=sessById(sid);if(!s)return;
+  var cid=s.charId;
+  S.sessions=S.sessions.filter(function(x){return x.id!==sid});
+  var left=S.sessions.filter(function(x){return x.charId===cid}).length;
+  var nm="";
+  if(left===0){
+    var c=charById(cid);nm=(c&&c.name)||"";
+    S.chars=S.chars.filter(function(x){return x.id!==cid});
+    S.diary=S.diary.filter(function(d){return d.charId!==cid});
+  }
+  save();
+  var top=STACK.length?STACK[STACK.length-1]:{};
+  if(top.v==="chat"&&top.a===sid){toHome();go("chatlist")}
+  else if(top.v==="chatlist"||top.v==="chars")renderView(false);
+  if(left===0)toast("对话和角色「"+nm+"」都已删除");
+  else toast("对话已删除，该角色的其它对话保留");
+}
 /* ============ 角色管理 ============ */
 VIEWS.chars=function(){
   return nav("角色",'<button class="btn" onclick="editChar(\'new\')">'+svg("plus")+'</button>')
@@ -652,6 +674,7 @@ VIEWS.chars.after=function(el){
     var c=charById(row.dataset.c);
     sheetMap({e:{t:"编辑",k:"e"},cp:{t:"复制角色（保留人设）",k:"cp"},ex:{t:"导出这个角色",k:"ex"},d:{t:"删除角色及其会话",d:1,k:"d"}});
     sheet._m={e:function(){editChar(c.id)},cp:function(){var n=JSON.parse(JSON.stringify(c));n.id=uid();n.name=c.name+" 副本";S.chars.push(n);save();renderView(false)},
+
       ex:function(){exportChar(c.id)},
       d:function(){confirmDo("删除「"+c.name+"」及其全部会话？",function(){S.chars=S.chars.filter(function(x){return x.id!==c.id});S.sessions=S.sessions.filter(function(x){return x.charId!==c.id});save();renderView(false)})}};
   });
@@ -688,7 +711,7 @@ function editChar(id){
   $$("#panel [data-b]").forEach(function(el){el.onclick=function(){el.classList.toggle("on")}});
 }
 function readForm(){
-  CD.name=($("#ceName").value||"").trim()||"未命名角色";
+  CD.name=($("#ceName").value||"").trim();
   CD.persona=$("#cePersona").value;CD.example=$("#ceEx").value;CD.scenario=$("#ceSc").value;
   CD.me.info=$("#ceMeInfo").value;
   CD.books=$$("#panel [data-b].on").map(function(e){return e.dataset.b});
@@ -701,6 +724,7 @@ function readForm(){
 function commitChar(){
   if(!CD)return;
   readForm();
+  if(!CD.name){toast("先给角色写个名字，不然不保存");return}
   var isNew=CD_NEW,nm=CD.name;
   if(isNew){S.chars.push(CD)}
   else{var tgt=charById(CD.id);if(tgt){Object.keys(CD).forEach(function(k){tgt[k]=CD[k]});nm=tgt.name}}
@@ -1298,6 +1322,7 @@ function editSys(){
 function globalBg(){
   var b=S.settings.chatBg;
   panel('<h3 style="font-size:19px">聊天背景默认</h3><div style="color:var(--sub);font-size:13px;margin:8px 0 12px">角色没单独设置时按这里的走。想给某个角色配专属背景：进聊天 → 右上角 ··· → 聊天背景。</div>'
+
    +'<div class="fld"><label>默认来源</label><select id="gbT"><option value="none"'+(b.type==="none"?" selected":"")+'>跟随页面底色</option><option value="wallpaper"'+(b.type==="wallpaper"?" selected":"")+'>用我的壁纸</option><option value="img"'+(b.type==="img"?" selected":"")+'>相册上传一张（全局）</option><option value="color"'+(b.type==="color"?" selected":"")+'>主题纯色</option></select></div>'
    +'<div class="fld"><label>背景遮罩浓度</label><input type="range" id="gbM" min="0" max="0.8" step="0.04" value="'+(b.mask!=null?b.mask:.28)+'"></div>'
    +'<div class="fld"><label>气泡不透明度</label><input type="range" id="gbA" min="0.35" max="1" step="0.05" value="'+(b.alpha!=null?b.alpha:1)+'"></div>'
@@ -1333,9 +1358,14 @@ function boot(){
   window.addEventListener("beforeunload",function(){save()});
 }
 function wipeAll(){
-  confirmDo("清空全部数据？这一步没法撤销",function(){
+  confirmDo("清空全部数据？角色、对话、日记、世界书、记事、课表、日历、壁纸和图标、全部设置都会被删除，无法恢复",function(){
+    try{Object.keys(BLOBS).forEach(function(k){try{if(String(BLOBS[k]).indexOf("blob:")===0)URL.revokeObjectURL(BLOBS[k])}catch(e){}})}catch(e){}
+    BLOBS={};IMGS={};
     try{indexedDB.deleteDatabase("mp_img")}catch(e){}
-    localStorage.removeItem("mp_v1");location.reload();
+    try{localStorage.clear()}catch(e){}
+    try{S=JSON.parse(JSON.stringify(DEF))}catch(e){}
+    try{P.run=false;P.charId="";P.rest=0;ballHide()}catch(e){}
+    location.reload();
   });
 }
 boot();
